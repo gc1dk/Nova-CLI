@@ -41,7 +41,7 @@ if (process.platform === "win32" && process.stdout.isTTY) {
  * ------------------------------------------------------------------ */
 const APP_NAME = "NOVA Mail";
 const DEFAULT_BASE = "https://nova-email.com";
-const VERSION = "0.4.3";
+const VERSION = "0.5.0";
 const REPO = "https://github.com/gc1dk/Nova-CLI";
 const CONFIG_DIR = path.join(os.homedir(), ".nova");
 const CONFIG_FILE = path.join(CONFIG_DIR, "config.json");
@@ -958,7 +958,30 @@ async function cmdRead(id, { json = false, markRead = true } = {}) {
   }
 }
 
-async function sendMessage(to, subject, body, { cc, bcc, html = false } = {}) {
+/** Parses --schedule / --expires values: "in 30m", "in 2h", "in 3d" or
+ *  "YYYY-MM-DD HH:MM" (local time). Returns epoch seconds, or null. */
+function parseWhen(raw) {
+  if (!raw) return null;
+  const s = String(raw).trim().toLowerCase();
+  const rel = s.match(/^in\s+(\d+)\s*(s|sec|secs|m|min|mins|h|hr|hrs|d|day|days)$/);
+  if (rel) {
+    const n = parseInt(rel[1], 10);
+    const unit = rel[2][0];
+    const secs = unit === "s" ? n : unit === "m" ? n * 60 : unit === "h" ? n * 3600 : n * 86400;
+    return Math.floor(Date.now() / 1000) + secs;
+  }
+  const abs = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ t]+(\d{1,2}):(\d{2}))?$/);
+  if (abs) {
+    const dt = new Date(
+      Number(abs[1]), Number(abs[2]) - 1, Number(abs[3]),
+      Number(abs[4] || 9), Number(abs[5] || 0), 0, 0
+    );
+    return Math.floor(dt.getTime() / 1000);
+  }
+  return NaN; // unparsable, caller reports usage
+}
+
+async function sendMessage(to, subject, body, { cc, bcc, html = false, schedule, expires } = {}) {
   const payload = {
     to: String(to).split(",").map((s) => s.trim()).filter(Boolean),
     subject: subject || "(no subject)",
@@ -967,6 +990,8 @@ async function sendMessage(to, subject, body, { cc, bcc, html = false } = {}) {
   };
   if (cc) payload.cc = String(cc).split(",").map((s) => s.trim()).filter(Boolean);
   if (bcc) payload.bcc = String(bcc).split(",").map((s) => s.trim()).filter(Boolean);
+  if (schedule) payload.scheduled_at = schedule;
+  if (expires) payload.confidential_until = expires;
   return api("/send", { method: "POST", body: payload });
 }
 
@@ -975,7 +1000,37 @@ async function cmdSend(to, subject, body, opts = {}) {
     err('Missing recipient. Usage: nova send --to you@example.com --subject "Hi" --body "msg"');
     return;
   }
-  const res = await sendMessage(to, subject, body, opts);
+  let schedule = null;
+  if (opts.schedule) {
+    schedule = parseWhen(opts.schedule);
+    if (schedule == null || Number.isNaN(schedule)) {
+      err('Bad --schedule. Use "in 30m", "in 2h", "in 3d" or "YYYY-MM-DD HH:MM".');
+      return;
+    }
+    if (schedule <= Math.floor(Date.now() / 1000)) {
+      err("--schedule must be in the future.");
+      return;
+    }
+  }
+  let expires = null;
+  if (opts.expires) {
+    expires = parseWhen(opts.expires);
+    if (expires == null || Number.isNaN(expires)) {
+      err('Bad --expires. Use "in 30m", "in 2h", "in 3d" or "YYYY-MM-DD HH:MM".');
+      return;
+    }
+    if (expires <= Math.floor(Date.now() / 1000)) {
+      err("--expires must be in the future.");
+      return;
+    }
+  }
+  const res = await sendMessage(to, subject, body, { ...opts, schedule, expires });
+  if (res && res.status === "scheduled") {
+    const when = res.scheduled_at ? new Date(res.scheduled_at * 1000).toLocaleString() : "later";
+    log(green(`  Scheduled for ${when}.`) + (res.id ? dim(` (id ${res.id})`) : ""));
+    log(dim("  Cancel any time before delivery: nova delete " + (res.id || "<id>") + "  (or undo from the web toast)"));
+    return;
+  }
   log(green("  Sent.") + (res && res.id ? dim(` (id ${res.id})`) : ""));
   if (res && res.failed && res.failed.length) log(yellow("  Not delivered: ") + sanitize(res.failed.join(", ")));
 }
@@ -1426,7 +1481,7 @@ async function intAI() {
 /* ------------------------------------------------------------------ *
  *  Arg parsing + dispatch
  * ------------------------------------------------------------------ */
-const VALUE_FLAGS = new Set(["--to", "-t", "--subject", "-s", "--body", "-b", "--message", "-m", "--body-file", "--file", "--cc", "--bcc", "--base", "--api", "--limit", "-n", "--folder", "-f"]);
+const VALUE_FLAGS = new Set(["--to", "-t", "--subject", "-s", "--body", "-b", "--message", "-m", "--body-file", "--file", "--cc", "--bcc", "--schedule", "--expires", "--base", "--api", "--limit", "-n", "--folder", "-f"]);
 const BOOL_FLAGS = new Set(["--no-color", "--json", "--html", "--permanent", "--all", "--no-mark-read", "-h", "--help", "-v", "--version"]);
 
 function parseArgs(argv) {
@@ -1472,6 +1527,8 @@ ${bold("Commands:")}
   folders                    List folders + unread counts
   read <message-id>          Show a message (marks it read; --no-mark-read to skip)
   send --to A --subject S --body B [--cc C --bcc D] [--html]
+send --to A --subject S --body B --schedule "in 2h"     (queued, delivered by the scheduler)
+send --to A --subject S --body B --expires "in 7d"      (confidential: unreadable after expiry)
   search <query>             Search messages (--folder <name> to scope)
   mark <id> read|unread|star|unstar
   move <id> <folder>         Move a message to a folder
@@ -1578,6 +1635,7 @@ async function main() {
         }
         await spin("Sending", () => cmdSend(to, subject, body, {
           cc: flags["--cc"], bcc: flags["--bcc"], html: !!flags["--html"],
+          schedule: flags["--schedule"], expires: flags["--expires"],
         }));
         break;
       }

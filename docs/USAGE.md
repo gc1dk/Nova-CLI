@@ -52,6 +52,8 @@ nova read <id> --no-mark-read     # show without marking read
 nova send --to a@b.com --subject "Hi" --body "Hello"
 nova send --to a@b.com -s "Hi" --body-file draft.txt
 nova send --to a@b.com -s "Hi" --body-file -   # body from stdin
+nova send --to a@b.com -s "Hi" --body "Later" --schedule "in 2h"      # queued, delivered by the scheduler
+nova send --to a@b.com -s "Hi" --body "Secret" --expires "in 7d"      # confidential: unreadable after expiry
 nova search "invoice"             # search messages
 nova folders                      # list folders + unread counts
 nova mark <id> star               # read | unread | star | unstar

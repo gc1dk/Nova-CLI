@@ -75,6 +75,8 @@ nova login          # sign in with your browser
 nova mailbox        # list your inbox
 nova read <id>      # read a message
 nova send --to a@b.com --subject "Hi" --body "Hello"
+nova send --to a@b.com -s "Hi" --body "Later" --schedule "in 2h"   # queued for later
+nova send --to a@b.com -s "Hi" --body "Secret" --expires "in 7d"  # expires confidentially
 nova search "invoice"        # search your mail
 nova mark <id> star          # star / unstar / read / unread
 nova move <id> archive       # move to a folder
